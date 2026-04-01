@@ -2,7 +2,7 @@
   "name": "homebase",
   "version": "0.1.0",
   "description": "Self-hosted file server — stream and manage files from your local drive via a web UI.",
-  "author": ["SiddharthGanesh2001", "shreyaslink3d"],
+  "author": ["SiddharthGanesh2001", "shreyaspatta"],
   "license": "MIT",
   "type": "module",
   "scripts": {
