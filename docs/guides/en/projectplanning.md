@@ -15,6 +15,53 @@ The physical infrastructure relies on configuring an unused laptop to act as a h
 
 For remote access without compromising the local network's security by opening router ports, the architecture integrates Cloudflare Tunnels. This establishes a secure, outbound connection from a lightweight daemon on the laptop to the Cloudflare network, providing a public domain URL wrapped in Zero Trust authentication, completely bypassing local NAT limitations.
 
+### Server Hardware Profile and Constraints
+The server is a 2018 Acer Nitro 5 with the following specifications:
+
+- **CPU**: Intel Core i5 (likely the 4-core i5-8300H)
+- **RAM**: 16 GB
+- **GPU**: NVIDIA GTX 1050 (laptop variant, typically 4 GB VRAM; confirm with `nvidia-smi`)
+- **Storage**: 1 TB SSD
+- **Battery**: Removed. The machine runs on AC power only and shuts off immediately if power is lost.
+
+Because there is no battery, every power outage or disconnected cable causes an immediate hard shutdown. The design must account for this:
+
+- **UPS**: A small uninterruptible power supply (UPS) acts as the replacement battery. It covers brief outages, and during longer ones `apcupsd` or NUT can trigger a clean shutdown over USB.
+- **Recovery after power loss**: Check the BIOS for a "Power on after AC loss" option (laptop firmware often lacks it). Configure every service (PostgreSQL, FastAPI, Ollama, Cloudflare Tunnel) as a systemd unit that starts at boot.
+- **Crash-safe writes**: The Storage domain writes each chunk to a temporary file, verifies its SHA-256 checksum, and only then moves it into place with an atomic rename, so a power cut cannot leave a corrupted file. PostgreSQL's durability settings (`fsync`, `synchronous_commit`) stay at their safe defaults.
+- **Thermals**: Keep the laptop raised so air reaches the intake vents while the lid is closed, and run heavy workloads such as AI inference as throttled background jobs.
+
+### Integrity Verification and Scrubbing
+The SHA-256 checksums recorded at upload are also used to check stored data later, not only during the upload. The design is adapted from PEMDOS, an earlier erasure-coded object store by the same author, which keeps a SHA-256 hash for each shard in PostgreSQL and checks it again on every read.
+
+- **Check on read**: Every download re-hashes each chunk as it streams and compares it with the recorded hash. If a chunk does not match, the download stops with an error rather than serving damaged bytes.
+- **Verify endpoint**: `GET /files/{id}/verify` re-hashes every chunk of one file and returns a pass or fail result per chunk.
+- **Scheduled scrub**: A weekly background job runs the same check across all stored files at low priority, so it does not slow down transfers, and records the result for the owner. This gives early warning that the single SSD is wearing out.
+- **Detect, not repair**: HomeBase keeps one copy of each file on one disk, so it can detect corruption but cannot rebuild the data the way PEMDOS's Reed-Solomon coding does. Recovery depends on an external backup, which is planned for a later phase.
+- **Filesystem layer**: Formatting the data drive as btrfs or ZFS (both free and open source) adds block-level checksums and a built-in scrub command. This also covers the PostgreSQL files, which the app-level checks do not.
+- **Corruption test**: The test suite overwrites a stored chunk on purpose, then confirms that verify reports a failure and that the download refuses to serve the file.
+
+PEMDOS's homomorphic fingerprints only become useful if HomeBase spreads erasure-coded data across several disks or machines. That is out of scope while HomeBase runs on one laptop.
+
+### AI Inference Domain (Post-MVP)
+A fourth domain, deferred until after the file storage MVP ships, will serve open-weight models locally through Ollama. FastAPI calls Ollama's local API (`localhost:11434`), and the Ollama port is never exposed directly. All requests go through the Identity domain's authentication behind the Cloudflare Tunnel.
+
+Expected capacity on this hardware (these estimates need to be benchmarked on the actual machine):
+
+| Model class | Examples | Expected fit | Use in HomeBase |
+|---|---|---|---|
+| Embedding models (~300 MB) | `nomic-embed-text` | Runs fully on the GPU, fast | Semantic search across files |
+| 3–4B parameters, Q4 quantized | Llama 3.2 3B, Gemma 3 4B, Qwen 3 4B | Fits in 4 GB VRAM | Summaries, auto-tagging, basic chat with files |
+| 7–8B parameters, Q4 quantized | Llama 3.1 8B, Qwen 3 8B | Split between GPU and CPU, slower | Higher-quality answers where latency is acceptable |
+| 30B+ or long-context models | Large coding models | Not feasible | Out of scope; use a hosted service |
+
+Planned features, in priority order: semantic search, document summaries and auto-tagging on upload, then chat with stored files (RAG). Inference runs as background jobs so that it does not slow down file transfers.
+
+**Decisions made now to keep this path open:**
+- Use PostgreSQL with the `pgvector` extension from the start, so embeddings can be stored without a later migration.
+- List AI features in the PRD as post-MVP stretch goals, not MVP scope.
+- Before relying on GPU inference, confirm that the installed Ollama build still supports Pascal GPUs. NVIDIA has said its 580 driver branch is the last to support Pascal.
+
 ### Domain-Driven Design (DDD) Application Structure
 The software architecture will strictly adhere to Domain-Driven Design (DDD) principles, allowing the Antigravity and Claude agents to work on isolated business contexts without interference. The system is divided into three core domains:
 
@@ -105,6 +152,8 @@ A primary goal of this endeavor is the development of product management skills 
   Functional testing, responsive design audits, and accessibility checks are conducted. Claude Code autonomously traverses the repository to generate comprehensive Jest unit tests and identify edge cases for file chunking failures, while human developers validate the logic.
 - **Phase 7: Deployment and Maintenance**
   The application is deployed to the local laptop server. The team configures PM2 or systemd to keep the Python and Node.js servers running continuously, testing the Cloudflare tunnel routing for external access.
+- **Phase 8: AI Inference Domain (Post-MVP)**
+  After the MVP is stable, Ollama is installed on the server and the AI Inference domain is built as described in the Server Hardware Profile and AI Inference sections: semantic search with pgvector embeddings first, then summaries and auto-tagging, then chat with stored files. Model speeds are benchmarked on the actual hardware before features are committed to.
 
 ## Portfolio Strategy and Employability in the 2026 Market
 The ultimate objective for the recent computer science graduate is to secure employment in the highly competitive United States job market. In the 2026 frontend and full-stack job market, technical recruiters are exhausted by standard tutorial clones. They seek definitive proof that a candidate can think like a product-minded engineer who builds real, usable, production-ready systems.
